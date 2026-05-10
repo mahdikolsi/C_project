@@ -63,7 +63,15 @@ WorkTree* initWorkTree() {
     return wt;
 }
 
+int inWorkTree(WorkTree* wt, char* name) {
+    for (int i = 0; i < wt->size; i++) {
+        if (strcmp(wt->tab[i].name, name) == 0) return i;
+    }
+    return -1;
+}
+
 int appendWorkTree(WorkTree* wt, char* name, char* hash, int mode) {
+    if (inWorkTree(wt, name) != -1) return -1;
     wt->tab[wt->size].name = strdup(name);
     wt->tab[wt->size].hash = hash ? strdup(hash) : NULL;
     wt->tab[wt->size].mode = mode;
@@ -71,12 +79,63 @@ int appendWorkTree(WorkTree* wt, char* name, char* hash, int mode) {
     return 0;
 }
 
-int wttf(WorkTree* wt, char* file) {
-    FILE* f = fopen(file, "w");
+char* wfts(WorkFile* wf) {
+    char* str = (char*)malloc(sizeof(char) * 512);
+    sprintf(str, "%s\t%s\t%d", wf->name, wf->hash ? wf->hash : "no_hash", wf->mode);
+    return str;
+}
+
+WorkFile* stwf(char* ch) {
+    char name[256], hash[256];
+    int mode;
+    sscanf(ch, "%s\t%s\t%d", name, hash, &mode);
+    WorkFile* wf = (WorkFile*)malloc(sizeof(WorkFile));
+    wf->name = strdup(name);
+    wf->hash = strcmp(hash, "no_hash") == 0 ? NULL : strdup(hash);
+    wf->mode = mode;
+    return wf;
+}
+
+char* wtts(WorkTree* wt) {
+    char* res = (char*)malloc(sizeof(char) * wt->size * 512);
+    res[0] = '\0';
     for (int i = 0; i < wt->size; i++) {
-        fprintf(f, "%s\t%s\t%d\n", wt->tab[i].name, wt->tab[i].hash ? wt->tab[i].hash : "no_hash", wt->tab[i].mode);
+        char* s = wfts(&(wt->tab[i]));
+        strcat(res, s); strcat(res, "\n");
+        free(s);
     }
-    fclose(f); return 0;
+    return res;
+}
+
+int wttf(WorkTree* wt, char* file) {
+    char* s = wtts(wt);
+    FILE* f = fopen(file, "w");
+    if (f) { fprintf(f, "%s", s); fclose(f); free(s); return 0; }
+    free(s); return -1;
+}
+
+WorkTree* stwt(char* s) {
+    WorkTree* wt = initWorkTree();
+    char* tmp = strdup(s);
+    char* token = strtok(tmp, "\n");
+    while (token != NULL) {
+        WorkFile* wf = stwf(token);
+        appendWorkTree(wt, wf->name, wf->hash, wf->mode);
+        free(wf->name); free(wf->hash); free(wf);
+        token = strtok(NULL, "\n");
+    }
+    free(tmp);
+    return wt;
+}
+
+WorkTree* ftwt(char* file) {
+    FILE* f = fopen(file, "r");
+    if (f == NULL) return NULL;
+    char buf[1024 * 10]; buf[0] = '\0';
+    char line[512];
+    while (fgets(line, sizeof(line), f)) strcat(buf, line);
+    fclose(f);
+    return stwt(buf);
 }
 
 char* blobWorkTree(WorkTree* wt) {
@@ -84,7 +143,7 @@ char* blobWorkTree(WorkTree* wt) {
     wttf(wt, fname);
     char* hash = sha256file(fname);
     char* path = hashToPath(hash);
-    char full_path[100]; sprintf(full_path, "%s.t", path);
+    char full_path[1024]; sprintf(full_path, "%s.t", path);
     char folder[3]; folder[0] = hash[0]; folder[1] = hash[1]; folder[2] = '\0';
     char cmd[20]; sprintf(cmd, "mkdir %s 2>nul", folder); system(cmd);
     cp(full_path, fname);
@@ -106,17 +165,12 @@ List* listdir(char* root_dir) {
     return L;
 }
 
-/*
- * QUESTION 5.2: Recursive Save
- */
 char* saveWorkTree(WorkTree* wt, char* path) {
     for (int i = 0; i < wt->size; i++) {
         char full_path[1024];
         sprintf(full_path, "%s/%s", path, wt->tab[i].name);
-
         struct stat st;
         if (stat(full_path, &st) == -1) continue;
-
         if (S_ISREG(st.st_mode)) {
             blobFile(full_path);
             wt->tab[i].hash = sha256file(full_path);
@@ -130,32 +184,47 @@ char* saveWorkTree(WorkTree* wt, char* path) {
                 appendWorkTree(newWT, curr->data, NULL, 0);
                 curr = curr->next;
             }
-            wt->tab[i].hash = saveWorkTree(newWT, full_path); // Recursion
+            wt->tab[i].hash = saveWorkTree(newWT, full_path);
             wt->tab[i].mode = st.st_mode;
         }
     }
     return blobWorkTree(wt);
 }
 
+void restoreWorkTree(WorkTree* wt, char* path) {
+    for (int i = 0; i < wt->size; i++) {
+        char target[1024]; sprintf(target, "%s/%s", path, wt->tab[i].name);
+        char* h_path = hashToPath(wt->tab[i].hash);
+        char blob[1024];
+        if (S_ISREG(wt->tab[i].mode)) {
+            sprintf(blob, "%s", h_path);
+            cp(target, blob);
+            chmod(target, wt->tab[i].mode);
+        } else if (S_ISDIR(wt->tab[i].mode)) {
+            char cmd[1100]; sprintf(cmd, "mkdir \"%s\" 2>nul", target); system(cmd);
+            sprintf(blob, "%s.t", h_path);
+            WorkTree* sub = ftwt(blob);
+            if (sub) restoreWorkTree(sub, target);
+        }
+        free(h_path);
+    }
+}
+
 int main() {
-    printf("--- Final Test: saveWorkTree (Recursive Snapshot) ---\n");
-    
-    // We create a WorkTree for the CURRENT directory "."
+    printf("--- Final Section 5 Test: save and restore ---\n");
     List* L = listdir(".");
     WorkTree* wt = initWorkTree();
-    Cell* curr = *L;
-    while (curr != NULL) {
-        // We only add a few files for the test to be fast
-        if (strstr(curr->data, ".c") || strstr(curr->data, ".txt")) {
-            appendWorkTree(wt, curr->data, NULL, 0);
-        }
-        curr = curr->next;
+    for (Cell* curr = *L; curr; curr = curr->next) {
+        if (strstr(curr->data, ".c")) appendWorkTree(wt, curr->data, NULL, 0);
     }
+    char* master_hash = saveWorkTree(wt, ".");
+    printf("Snapshot created! ID: %s\n", master_hash);
 
-    printf("Starting recursive save...\n");
-    char* root_hash = saveWorkTree(wt, ".");
-    printf("\nSUCCESS! Your project's Master ID is: %s\n", root_hash);
-    
-    free(root_hash);
+    printf("\nRestoring project into 'restored_files' folder...\n");
+    system("mkdir restored_files 2>nul");
+    restoreWorkTree(wt, "restored_files");
+    printf("Check the 'restored_files' folder. Your code should be there!\n");
+
+    free(master_hash);
     return 0;
 }
