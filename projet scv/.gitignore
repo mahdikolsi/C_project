@@ -1,0 +1,11 @@
+*.exe
+*.o
+temp_hash.txt
+temp_tree.t
+tree_test.txt
+list_storage.txt
+main_backup.c
+
+# Exclude our own VCS object folders
+# (Folders like ce/, fd/, etc.)
+[a-f0-9][a-f0-9]/
